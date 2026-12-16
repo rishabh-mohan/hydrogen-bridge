@@ -1,0 +1,2 @@
+# Compatible with the machine's existing httpx/idna dependencies.
+google-genai[local-tokenizer]==1.60.0

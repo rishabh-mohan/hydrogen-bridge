@@ -14,6 +14,12 @@ OK = {"status": 200, "text": "OK"}
 RESULT = ("gemini-test", "OK", [], "stop", {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2})
 
 
+
+def reply(text):
+    """What bridge.ask returns: (answer, usage)."""
+    from token_usage import measure_usage
+    return text, measure_usage("", text, "", "test")
+
 class TransportTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.page = SimpleNamespace(is_closed=lambda: False, evaluate=AsyncMock(return_value=OK))
@@ -120,12 +126,31 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         first = asyncio.create_task(self.transport.request({}))
         await first_started.wait()
         second = asyncio.create_task(self.transport.request({}))
-        await asyncio.sleep(0)
-        self.recover.assert_not_awaited()
-        self.assertEqual(count, 1)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        self.recover.assert_not_awaited()  # the second call ran alongside, but recovery waits for the first
+        self.assertEqual(count, 2)
         release_first.set()
         self.assertEqual(await asyncio.gather(first, second), [OK, OK])
         self.recover.assert_awaited_once()
+
+    async def test_fetches_run_in_parallel_and_recover_once(self):
+        running, peak, release = 0, 0, asyncio.Event()
+        async def evaluate(script, arg):
+            nonlocal running, peak
+            running += 1
+            peak = max(peak, running)
+            await release.wait()
+            running -= 1
+            return {"status": 401, "text": ""} if self.recover.await_count == 0 else OK
+        self.page.evaluate.side_effect = evaluate
+        jobs = [asyncio.create_task(self.transport.request({})) for _ in range(3)]
+        for _ in range(20):
+            await asyncio.sleep(0)
+        self.assertEqual(peak, 3)
+        release.set()
+        self.assertEqual(await asyncio.gather(*jobs), [OK, OK, OK])
+        self.recover.assert_awaited_once_with(False)  # three expired calls, one sign-in
 
     async def test_closed_page_recovered_before_sending(self):
         self.page.is_closed = lambda: True
@@ -253,20 +278,89 @@ class RequestTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_policy_block_has_distinct_error_type(self):
         import bridge
-        with patch.object(bridge, "ask", AsyncMock(return_value=bridge.BLOCKED)), patch.object(bridge.Path, "write_text"):
+        with patch.object(bridge, "ask", AsyncMock(return_value=reply(bridge.BLOCKED))), patch.object(bridge.Path, "write_text"):
             response = await runtime.chat_response(self.req, self.payload, bridge.complete)
         self.assertEqual(response.status_code, 403)
         self.assertEqual(json.loads(response.body)["error"]["type"], "content_filter_error")
 
-    async def test_usage_is_estimated(self):
-        import bridge
-        with patch.object(bridge, "ask", AsyncMock(return_value="a" * 40)), patch.object(bridge.Path, "write_text"):
+    async def test_usage_is_reported(self):
+        import bridge, token_usage
+        with patch.object(bridge, "ask", AsyncMock(return_value=reply("a" * 40))), patch.object(bridge.Path, "write_text"):
             response = await runtime.chat_response(self.req, self.payload, bridge.complete)
         usage = json.loads(response.body)["usage"] if hasattr(response, "body") else response["usage"]
         self.assertEqual(usage["completion_tokens"], 10)
-        self.assertGreater(usage["prompt_tokens"], 0)
         self.assertEqual(usage["total_tokens"], usage["prompt_tokens"] + 10)
-        self.assertEqual(bridge.est_tokens("한국"), 2)
+        self.assertEqual(token_usage.est_tokens("한국"), 2)
+
+    def test_totp_matches_rfc_6238(self):
+        import bridge
+        key = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"  # base32 of the RFC's "12345678901234567890"
+        self.assertEqual(bridge.totp(key, 59), "287082")
+        self.assertEqual(bridge.totp(key.lower() + "==", 1111111109), "081804")
+        self.assertEqual(bridge.totp(f"otpauth://totp/Purdue:me?secret={key}&issuer=Microsoft", 59), "287082")
+
+    async def test_rejected_credentials_are_never_resubmitted(self):
+        import bridge
+        step = AsyncMock(side_effect=bridge.SignInRejected("sign-in rejected: wrong password"))
+        pick = AsyncMock()
+        st = {"last_act": 0, "code_window": -1, "actions": 0}
+        with patch.object(bridge, "CREDENTIALS", True), patch.dict(bridge.state, {"creds_rejected": False}), \
+                patch.object(bridge, "sign_in_step", step), patch.object(bridge, "pick_google_account", pick):
+            self.assertFalse(await bridge.auto_sign_in_step(object(), st))
+            self.assertFalse(await bridge.auto_sign_in_step(object(), st))
+            self.assertTrue(bridge.state["creds_rejected"])
+        step.assert_awaited_once()
+        pick.assert_awaited_once()  # falls back to the manual flow's account picker
+
+    def test_password_is_never_submitted_twice(self):
+        import bridge
+        st = {}
+        bridge.check_limit(st, "password")
+        with self.assertRaises(bridge.SignInRejected):
+            bridge.check_limit(st, "password")
+        bridge.check_limit(st, "code")
+        bridge.check_limit(st, "code")
+        with self.assertRaises(bridge.SignInRejected):
+            bridge.check_limit(st, "code")
+
+    async def test_extension_backup_runs_after_built_in_sign_in_fails(self):
+        import bridge
+        page = AsyncMock()
+        page.url = "https://login.microsoftonline.com/"
+        backup = AsyncMock(return_value=True)
+        with patch.object(bridge, "CREDENTIALS", True), patch.dict(bridge.state, {"page": page, "ext_mode": False,
+                                                                                 "creds_wrong": False}), \
+                patch.object(bridge, "wait_ready", AsyncMock(return_value=False)), \
+                patch.object(bridge, "extension_sign_in", backup):
+            await bridge.sign_in()
+        backup.assert_awaited_once()
+
+    async def test_wrong_password_does_not_try_the_extension(self):
+        import bridge
+        backup = AsyncMock(return_value=True)
+        with patch.object(bridge, "CREDENTIALS", True), patch.dict(bridge.state, {"page": AsyncMock(), "ext_mode": False,
+                                                                                 "creds_wrong": True}), \
+                patch.object(bridge, "wait_ready", AsyncMock(return_value=False)), \
+                patch.object(bridge, "extension_sign_in", backup), patch.object(bridge, "HEADLESS", False), \
+                patch.object(bridge, "LOGIN_TIMEOUT", 0):
+            with self.assertRaises(RuntimeError):
+                await bridge.sign_in()
+        backup.assert_not_awaited()
+
+    async def test_extension_mode_leaves_microsoft_pages_alone(self):
+        import bridge
+        page = AsyncMock()
+        page.url = "https://login.microsoftonline.com/common/login"
+        self.assertEqual(await bridge.sign_in_step(page, {"google_only": True, "last_act": 0}), "")
+
+    async def test_without_credentials_only_the_account_is_picked(self):
+        import bridge
+        step, pick = AsyncMock(), AsyncMock()
+        with patch.object(bridge, "CREDENTIALS", False), \
+                patch.object(bridge, "sign_in_step", step), patch.object(bridge, "pick_google_account", pick):
+            await bridge.auto_sign_in_step(object(), {"actions": 0})
+        step.assert_not_awaited()
+        pick.assert_awaited_once()
 
     async def test_failed_model_lookup_does_not_block_startup(self):
         import bridge
@@ -275,6 +369,61 @@ class RequestTests(unittest.IsolatedAsyncioTestCase):
             await bridge.discover_models()
         self.assertEqual(bridge.state["models"], {})
         self.assertIn(bridge.DEFAULT_MODEL, [m["id"] for m in (await bridge.models())["data"]])
+
+    async def test_fallback_models_match_opencode_config(self):
+        import bridge
+        with open(bridge.HERE / "opencode.json", encoding="utf-8") as f:
+            configured = list(json.load(f)["provider"]["hydrogen"]["models"])
+        self.assertIn("gemini-4-neon", configured)
+        with patch.dict(bridge.state, {"models": {}}):
+            listed = {m["id"]: m.get("name") for m in (await bridge.models())["data"]}
+        self.assertTrue(set(configured) <= set(listed))
+        self.assertEqual(listed["gemini-4-neon"], "Gemini 4 Neon")
+
+    async def test_neon_effort_suffix_is_split(self):
+        import bridge
+        ask = AsyncMock(return_value=reply("ok"))
+        with patch.object(bridge, "ask", ask), patch.object(bridge.Path, "write_text"):
+            await bridge.complete({**self.payload, "model": "gemini-4-neon-xhigh"})
+        self.assertEqual(ask.await_args.args[1], "gemini-4-neon")
+        self.assertEqual(ask.await_args.args[3], "HIGH")
+
+    async def test_chat_waits_for_startup_and_retries_failed_sign_in(self):
+        import bridge
+        ready = asyncio.Event()
+        sign_in = AsyncMock()
+        with patch.dict(bridge.state, {"ready": ready, "startup_error": RuntimeError("timed out")}), \
+                patch.object(bridge, "sign_in", sign_in), \
+                patch.object(bridge, "ask", AsyncMock(return_value=reply("ok"))), patch.object(bridge.Path, "write_text"):
+            job = asyncio.create_task(bridge.complete(self.payload))
+            await asyncio.sleep(0.05)
+            self.assertFalse(job.done())  # still waiting for startup
+            ready.set()
+            self.assertEqual((await job)[1], "ok")
+            sign_in.assert_awaited_once()
+            self.assertIsNone(bridge.state["startup_error"])
+            self.assertEqual(await bridge.health(), {"ready": True, "signing_in": False})
+
+    async def test_failed_retry_sign_in_is_an_auth_error(self):
+        import bridge
+        ready = asyncio.Event()
+        ready.set()
+        with patch.dict(bridge.state, {"ready": ready, "startup_error": RuntimeError("x")}), \
+                patch.object(bridge, "sign_in", AsyncMock(side_effect=RuntimeError("window closed"))):
+            with self.assertRaises(browser.BridgeError) as error:
+                await bridge.complete(self.payload)
+        self.assertEqual(error.exception.kind, "authentication_error")
+
+    async def test_env_file_does_not_override_real_environment(self):
+        import os, tempfile, bridge
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {"HB_TEST_SET": "real"}):
+            f = Path(d) / "bridge.env"
+            f.write_text('# comment\nHB_TEST_SET=file\nHB_TEST_NEW="value"\nnot a setting\n', encoding="utf-8")
+            bridge.load_env_file(f)
+            self.assertEqual(os.environ["HB_TEST_SET"], "real")
+            self.assertEqual(os.environ.pop("HB_TEST_NEW"), "value")
+            bridge.load_env_file(Path(d) / "missing.env")  # no file: nothing happens
 
     async def test_invalid_payload_is_rejected(self):
         complete = AsyncMock()
