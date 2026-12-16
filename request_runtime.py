@@ -1,5 +1,6 @@
 """HTTP request lifetime, disconnect cleanup, and consistent error responses."""
 import asyncio
+import contextvars
 import json
 import os
 import time
@@ -14,6 +15,49 @@ from transport import BridgeError
 REQUEST_TIMEOUT = float(os.environ.get("REQUEST_TIMEOUT", "1200"))
 KEEPALIVE_SECONDS = 15
 DISCONNECT_POLL_SECONDS = 0.25
+
+
+# Set by a streaming response: complete() hands it each piece of reply text as Google writes it.
+TEXT_SINK = contextvars.ContextVar("text_sink", default=None)
+
+
+def start_streamed(complete, payload):
+    """Run the completion in a task that streams its text into a queue. Returns (job, queue)."""
+    queue = asyncio.Queue()
+    token = TEXT_SINK.set(queue.put_nowait)
+    try:  # the task copies the context now, so the sink applies to it alone
+        job = asyncio.create_task(run_completion(complete, payload))
+    finally:
+        TEXT_SINK.reset(token)
+    return job, queue
+
+
+async def follow(job, queue):
+    """Yield text pieces as they arrive and None every KEEPALIVE_SECONDS of quiet, until the job is done."""
+    while True:
+        while not queue.empty():
+            yield queue.get_nowait()
+        if job.done():
+            return
+        getter = asyncio.create_task(queue.get())
+        done, _ = await asyncio.wait({job, getter}, timeout=KEEPALIVE_SECONDS, return_when=asyncio.FIRST_COMPLETED)
+        if getter in done:
+            yield getter.result()
+        else:
+            getter.cancel()
+            await asyncio.gather(getter, return_exceptions=True)
+            if not done:
+                yield None
+
+
+def remainder(sent, text):
+    """What is left to send of the final text, given what was streamed already."""
+    text = text.lstrip() if sent else text  # streamed text starts at the first non-space character
+    if text.startswith(sent):
+        return text[len(sent):]
+    if sent.rstrip().startswith(text.rstrip()):
+        return ""  # the final text was trimmed (trailing space before a tool block)
+    return "\n\n" + text  # rare: a retry or handoff replaced the reply after it had started
 
 
 async def cancel_job(job):
@@ -87,11 +131,19 @@ async def chat_response(req, payload, complete):
             await cancel_job(job)
 
     async def sse():
-        job = asyncio.create_task(run_completion(complete, payload))
+        job, queue = start_streamed(complete, payload)
+        live = {"id": cid, "object": "chat.completion.chunk", "created": now,
+                "model": payload.get("model") or "gemini"}
+        sent = ""
         try:
-            while not job.done():
-                yield ": keepalive\n\n"
-                await asyncio.wait({job}, timeout=KEEPALIVE_SECONDS)
+            yield ": keepalive\n\n"
+            async for piece in follow(job, queue):
+                if piece is None:
+                    yield ": keepalive\n\n"
+                    continue
+                delta = {"content": piece} if sent else {"role": "assistant", "content": piece}
+                sent += piece
+                yield f"data: {json.dumps({**live, 'choices': [{'index': 0, 'delta': delta, 'finish_reason': None}]})}\n\n"
             try:
                 model, text, calls, finish, usage = job.result()
             except BridgeError as exc:
@@ -99,7 +151,7 @@ async def chat_response(req, payload, complete):
                 yield "data: [DONE]\n\n"
                 return
             base = {"id": cid, "object": "chat.completion.chunk", "created": now, "model": model}
-            deltas = [({"role": "assistant", "content": text}, None)]
+            deltas = [({"content": remainder(sent, text)} if sent else {"role": "assistant", "content": text}, None)]
             if calls:
                 deltas.append(({"tool_calls": [{**c, "index": i} for i, c in enumerate(calls)]}, None))
             deltas.append(({}, finish))

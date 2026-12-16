@@ -1,0 +1,4 @@
+.profile/
+capture/
+node_modules/
+*.log

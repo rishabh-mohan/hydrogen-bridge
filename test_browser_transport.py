@@ -43,7 +43,14 @@ class BrowserFetchTests(unittest.IsolatedAsyncioTestCase):
             for line in headers.split("\r\n"):
                 if line.lower().startswith("content-length:"):
                     await reader.readexactly(int(line.split(":", 1)[1]))
-            if headers.split(" ")[1] == "/slow":
+            if headers.split(" ")[1] == "/drip":  # a reply that keeps coming, piece by piece
+                writer.write(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+                for i in range(200):
+                    writer.write(f"piece{i} ".encode())
+                    await writer.drain()
+                    await asyncio.sleep(0.02)
+                self.disconnected.set()
+            elif headers.split(" ")[1] == "/slow":
                 writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\nConnection: close\r\n\r\nprefix")
                 await writer.drain()
                 self.started.set()
@@ -59,6 +66,18 @@ class BrowserFetchTests(unittest.IsolatedAsyncioTestCase):
             with contextlib.suppress(ConnectionError):
                 await writer.wait_closed()
             self.handlers.discard(task)
+
+    async def test_streamed_reply_can_end_early(self):
+        browser.POLL_SECS = 0.05
+        r = await self.transport.request(self.args("/drip"), stop_when=lambda text: "piece5 " in text)
+        self.assertTrue(r["stopped"])
+        self.assertTrue(r["text"].startswith("piece0 piece1 "))
+        self.assertNotIn("piece199", r["text"])
+
+    async def test_streamed_reply_arrives_whole_when_not_stopped(self):
+        browser.POLL_SECS = 0.05
+        r = await self.transport.request(self.args("/drip"), stop_when=lambda text: False)
+        self.assertEqual(r["text"], "".join(f"piece{i} " for i in range(200)))
 
     def args(self, path):
         return {"url": self.base + path, "body": "test", "contentType": "application/json",

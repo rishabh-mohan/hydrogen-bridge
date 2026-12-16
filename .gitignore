@@ -4,3 +4,10 @@ __pycache__/
 *.log
 last_response.txt
 blocked_prompt.txt
+
+# Automatic sign-in extension (setup-autologin.ps1 downloads and builds it here).
+autologin/
+bridge.env
+# Usage log (token counts per call) and the screenshot saved when automatic sign-in gets stuck.
+usage.jsonl
+stuck.png

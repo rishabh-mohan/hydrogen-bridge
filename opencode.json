@@ -6,11 +6,43 @@
       "name": "Gemini Enterprise",
       "options": {
         "baseURL": "http://127.0.0.1:{env:HYDROGEN_PORT}/v1",
-        "apiKey": "x"
+        "apiKey": "x",
+        "timeout": 1200000,
+        "headerTimeout": 1200000
       },
       "models": {
         "gemini-4-hydrogen": {
           "name": "Gemini 4 Hydrogen",
+          "tool_call": true,
+          "attachment": true,
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1000000,
+            "output": 65536
+          },
+          "variants": {
+            "low": {
+              "reasoningEffort": "low"
+            },
+            "medium": {
+              "reasoningEffort": "medium"
+            },
+            "high": {
+              "reasoningEffort": "high"
+            }
+          }
+        },
+        "gemini-4-neon": {
+          "name": "Gemini 4 Neon",
           "tool_call": true,
           "attachment": true,
           "modalities": {
@@ -58,72 +90,6 @@
             "output": 65536
           },
           "variants": {
-            "low": {
-              "reasoningEffort": "low"
-            },
-            "medium": {
-              "reasoningEffort": "medium"
-            },
-            "high": {
-              "reasoningEffort": "high"
-            }
-          }
-        },
-        "claude-sonnet-5-5": {
-          "name": "Claude Sonnet 5.5",
-          "tool_call": true,
-          "attachment": true,
-          "modalities": {
-            "input": [
-              "text",
-              "image",
-              "pdf"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "limit": {
-            "context": 400000,
-            "output": 64000
-          },
-          "variants": {
-            "minimal": {
-              "reasoningEffort": "minimal"
-            },
-            "low": {
-              "reasoningEffort": "low"
-            },
-            "medium": {
-              "reasoningEffort": "medium"
-            },
-            "high": {
-              "reasoningEffort": "high"
-            }
-          }
-        },
-        "claude-opus-5-5": {
-          "name": "Claude Opus 5.5",
-          "tool_call": true,
-          "attachment": true,
-          "modalities": {
-            "input": [
-              "text",
-              "image",
-              "pdf"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "limit": {
-            "context": 400000,
-            "output": 64000
-          },
-          "variants": {
-            "minimal": {
-              "reasoningEffort": "minimal"
-            },
             "low": {
               "reasoningEffort": "low"
             },
@@ -318,6 +284,9 @@
       }
     }
   },
+  "enabled_providers": [
+    "hydrogen"
+  ],
   "model": "hydrogen/gemini-4-hydrogen",
   "small_model": "hydrogen/gemini-4-hydrogen",
   "autoupdate": false,

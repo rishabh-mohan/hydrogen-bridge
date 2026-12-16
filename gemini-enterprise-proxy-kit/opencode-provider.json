@@ -1,0 +1,101 @@
+{
+  "purdue-gemini": {
+    "name": "Purdue Gemini Enterprise",
+    "npm": "@ai-sdk/openai-compatible",
+    "options": {
+      "baseURL": "http://127.0.0.1:8788/v1"
+    },
+    "models": {
+      "gemini-4-hydrogen": {
+        "name": "GE Gemini 4 Hydrogen",
+        "tool_call": true,
+        "reasoning": false,
+        "limit": {
+          "context": 1000000,
+          "output": 64000
+        }
+      },
+      "gemini-4-carbon": {
+        "name": "GE Gemini 4 Carbon",
+        "tool_call": true,
+        "reasoning": false,
+        "limit": {
+          "context": 1000000,
+          "output": 64000
+        }
+      },
+      "gemini-4-argon": {
+        "name": "GE Gemini 4 Argon",
+        "tool_call": true,
+        "reasoning": false,
+        "limit": {
+          "context": 1000000,
+          "output": 64000
+        }
+      },
+      "gemini-3.8-flash": {
+        "name": "GE Gemini 3.8 Flash",
+        "tool_call": true,
+        "reasoning": false,
+        "limit": {
+          "context": 1000000,
+          "output": 64000
+        }
+      },
+      "gemini-3.7-flash": {
+        "name": "GE Gemini 3.7 Flash",
+        "tool_call": true,
+        "reasoning": false,
+        "limit": {
+          "context": 1000000,
+          "output": 64000
+        }
+      },
+      "gemini-3.5-flash": {
+        "name": "GE Gemini 3.5 Flash",
+        "tool_call": true,
+        "reasoning": false,
+        "limit": {
+          "context": 1000000,
+          "output": 64000
+        }
+      },
+      "gemini-3.1-pro-preview": {
+        "name": "GE Gemini 3.1 Pro",
+        "tool_call": true,
+        "reasoning": false,
+        "limit": {
+          "context": 1000000,
+          "output": 64000
+        }
+      },
+      "gemini-2.5-pro": {
+        "name": "GE Gemini 2.5 Pro",
+        "tool_call": true,
+        "reasoning": false,
+        "limit": {
+          "context": 1000000,
+          "output": 64000
+        }
+      },
+      "claude-opus-5-5": {
+        "name": "GE Claude Opus 5.5",
+        "tool_call": true,
+        "reasoning": false,
+        "limit": {
+          "context": 400000,
+          "output": 64000
+        }
+      },
+      "claude-sonnet-5-5": {
+        "name": "GE Claude Sonnet 5.5",
+        "tool_call": true,
+        "reasoning": false,
+        "limit": {
+          "context": 400000,
+          "output": 64000
+        }
+      }
+    }
+  }
+}
